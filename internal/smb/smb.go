@@ -233,7 +233,7 @@ var dialSMB = func(ctx context.Context, host string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	ip, _, err := net.SplitHostPort(conn.RemoteAddr().String())
 	return ip, err
 }
@@ -1107,7 +1107,8 @@ func FixAutomount(cfg AutomountConfig) error {
 // systemd refuses to retry a unit that failed too often.
 func TriggerAutomount(cfg AutomountConfig) error {
 	unitName := unitNameForPath(cfg.MountPoint)
-	sudoRun("systemctl", "reset-failed", unitName+".mount")
+	// Best effort: there may be no failure to clear.
+	_ = sudoRun("systemctl", "reset-failed", unitName+".mount")
 	if err := sudoRun("systemctl", "start", unitName+".automount"); err != nil {
 		return fmt.Errorf("start failed: %w", err)
 	}
