@@ -213,7 +213,53 @@ func DiscoverHosts(ctx context.Context) ([]Host, error) {
 		}
 	}
 
+	// Automount servers may sit behind a VPN or router, where neither
+	// broadcasts nor the local subnet scan can see them.
+	for _, host := range discoverAutomountHosts(ctx) {
+		if !seen[host.IP] {
+			seen[host.IP] = true
+			hosts = append(hosts, host)
+		}
+	}
+
 	return hosts, nil
+}
+
+// dialSMB checks that host accepts SMB connections and returns its IP. Tests
+// replace it.
+var dialSMB = func(ctx context.Context, host string) (string, error) {
+	d := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, "445"))
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	ip, _, err := net.SplitHostPort(conn.RemoteAddr().String())
+	return ip, err
+}
+
+// discoverAutomountHosts returns the servers of installed automounts that
+// currently answer on the SMB port.
+func discoverAutomountHosts(ctx context.Context) []Host {
+	configs, err := GetAutomounts()
+	if err != nil {
+		return nil
+	}
+	var hosts []Host
+	tried := make(map[string]bool)
+	// shortcut: dials one server at a time, 2s per dead one; go parallel if
+	// people have automounts on many servers.
+	for _, cfg := range configs {
+		name := cfg.Share.Host
+		if tried[name] {
+			continue
+		}
+		tried[name] = true
+		if ip, err := dialSMB(ctx, name); err == nil {
+			hosts = append(hosts, Host{Name: name, IP: ip})
+		}
+	}
+	return hosts
 }
 
 // routeProbeAddr is never contacted. Dialing UDP sends no packets; it only
@@ -1053,6 +1099,26 @@ func FixAutomount(cfg AutomountConfig) error {
 	}
 	// Trigger the mount through autofs, as CreateAutomount does.
 	sudoRun("ls", cfg.MountPoint)
+	return nil
+}
+
+// TriggerAutomount mounts an installed automount's share now instead of
+// waiting for first access. It clears an earlier failure first, because
+// systemd refuses to retry a unit that failed too often.
+func TriggerAutomount(cfg AutomountConfig) error {
+	unitName := unitNameForPath(cfg.MountPoint)
+	sudoRun("systemctl", "reset-failed", unitName+".mount")
+	if err := sudoRun("systemctl", "start", unitName+".automount"); err != nil {
+		return fmt.Errorf("start failed: %w", err)
+	}
+	// Trigger the mount through autofs, as CreateAutomount does.
+	if err := sudoRun("ls", cfg.MountPoint); err != nil {
+		host := cfg.Share.Host
+		if _, dialErr := dialSMB(context.Background(), host); dialErr != nil {
+			return fmt.Errorf("%s is not reachable: %w", host, dialErr)
+		}
+		return fmt.Errorf("mount failed: %w", err)
+	}
 	return nil
 }
 

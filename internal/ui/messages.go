@@ -55,6 +55,11 @@ type AutomountFixMsg struct {
 	Err    error
 }
 
+type AutomountTriggerMsg struct {
+	Config smb.AutomountConfig
+	Err    error
+}
+
 type AutomountRemoveMsg struct {
 	MountPoint string
 	Err        error
