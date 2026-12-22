@@ -24,7 +24,7 @@ Built with [Bubble Tea](https://github.com/charmbracelet/bubbletea), [Lip Gloss]
 
 ## Features
 
-- **Network discovery** — finds SMB hosts via `avahi-browse` (mDNS) and `nmblookup` (NetBIOS), or add a host manually by IP or hostname.
+- **Network discovery** — finds SMB hosts via `avahi-browse` (mDNS) and `nmblookup` (NetBIOS), checks the servers of your existing automounts (so a NAS behind a VPN still shows up), or add a host manually by IP or hostname.
 - **Share browsing** — lists shares on a host through `smbclient`, with guest or credentialed access.
 - **Mounting** — mounts via `mount -t cifs` with configurable SMB version, security mode, UID/GID, file and directory modes, and read-only toggle.
 - **Persistent automounts** — generates systemd `.mount` and `.automount` units so shares mount on demand and survive reboots.
@@ -139,6 +139,8 @@ The interface is four tabs, switched with <kbd>Tab</kbd> / <kbd>Shift+Tab</kbd>:
 
 | Key | Action |
 |---|---|
+| <kbd>m</kbd> | Mount the selected automount now |
+| <kbd>f</kbd> | Fix a broken automount |
 | <kbd>d</kbd> / <kbd>Del</kbd> | Remove automount |
 | <kbd>r</kbd> | Refresh automount list |
 

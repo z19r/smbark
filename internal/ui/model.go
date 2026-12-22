@@ -183,6 +183,13 @@ func fixAutomount(cfg smb.AutomountConfig) tea.Cmd {
 	}
 }
 
+func triggerAutomount(cfg smb.AutomountConfig) tea.Cmd {
+	return func() tea.Msg {
+		err := smb.TriggerAutomount(cfg)
+		return AutomountTriggerMsg{Config: cfg, Err: err}
+	}
+}
+
 func removeAutomount(mountPoint string) tea.Cmd {
 	return func() tea.Msg {
 		err := smb.RemoveAutomount(mountPoint)
@@ -372,6 +379,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, loadAutomounts
 		}
 		m.setStatus(fmt.Sprintf("Fixed automount for %s", msg.Config.Share.Path), false)
+		return m, tea.Batch(loadMountedShares, loadAutomounts)
+
+	case AutomountTriggerMsg:
+		m.mounting = false
+		if msg.Err != nil {
+			if m.handleSudoError(msg.Err, triggerAutomount(msg.Config)) {
+				return m, m.promptSudo()
+			}
+			m.setStatus(fmt.Sprintf("Automount failed: %v", msg.Err), true)
+			return m, loadAutomounts
+		}
+		m.setStatus(fmt.Sprintf("Mounted %s", msg.Config.Share.Path), false)
 		return m, tea.Batch(loadMountedShares, loadAutomounts)
 
 	case AutomountRemoveMsg:
@@ -578,6 +597,12 @@ func (m *Model) handleAutomountKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "r":
 		return m, loadAutomounts
+	case "m":
+		if cfg, ok := m.selectedAutomount(); ok && !m.mounting {
+			m.mounting = true
+			m.setStatus(fmt.Sprintf("Mounting %s...", cfg.Share.Path), false)
+			return m, triggerAutomount(cfg)
+		}
 	case "f":
 		if cfg, ok := m.selectedAutomount(); ok && len(cfg.Issues) > 0 {
 			m.setStatus(
@@ -1212,7 +1237,7 @@ func (m Model) renderAutomountView() string {
 		t.Yellow,
 		t.Orange,
 	)
-	keys := "  d:remove  r:refresh"
+	keys := "  m:mount now  d:remove  r:refresh"
 	if cfg, ok := m.selectedAutomount(); ok && len(cfg.Issues) > 0 {
 		keys += "  f:fix"
 	}
@@ -1426,6 +1451,7 @@ func renderHelpContent(t *theme.Theme) string {
 		{
 			title: "Automount Tab",
 			keys: []struct{ key, desc string }{
+				{"m", "Mount selected automount now"},
 				{"d/del", "Remove automount"},
 				{"r", "Refresh automount list"},
 			},

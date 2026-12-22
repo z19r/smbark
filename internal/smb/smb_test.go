@@ -1956,3 +1956,114 @@ func TestFixAutomount_MissingOptions(t *testing.T) {
 		t.Error("must not probe without the unit's options")
 	}
 }
+
+// --- automount servers ------------------------------------------------------
+
+func fakeDial(reachable map[string]string) func() {
+	orig := dialSMB
+	dialSMB = func(_ context.Context, host string) (string, error) {
+		if ip, ok := reachable[host]; ok {
+			return ip, nil
+		}
+		return "", fmt.Errorf("connection timed out")
+	}
+	return func() { dialSMB = orig }
+}
+
+func TestDiscoverHosts_IncludesReachableAutomountServers(t *testing.T) {
+	defer fakeDial(map[string]string{"nas": "10.0.1.97"})()
+	f := &fakeSys{
+		respond: func(name string, args []string, _ string) (string, error) {
+			if name != "systemctl" {
+				return "", nil
+			}
+			if args[0] == "list-units" {
+				return "a.automount x\nb.automount x\nc.automount x\n", nil
+			}
+			switch args[1] {
+			case "a.mount":
+				return "What=//nas/one\nWhere=/mnt/a\n", nil
+			case "b.mount":
+				return "What=//nas/two\nWhere=/mnt/b\n", nil
+			}
+			return "What=//offline/x\nWhere=/mnt/c\n", nil
+		},
+	}
+	defer f.install()()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // skip the subnet scan
+
+	hosts, err := DiscoverHosts(ctx)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	want := Host{Name: "nas", IP: "10.0.1.97"}
+	found := 0
+	for _, h := range hosts {
+		if h == want {
+			found++
+		}
+		if h.Name == "offline" {
+			t.Error("unreachable automount server listed")
+		}
+	}
+	if found != 1 {
+		t.Errorf("nas listed %d times, want 1 (hosts=%+v)", found, hosts)
+	}
+}
+
+func TestTriggerAutomount(t *testing.T) {
+	cfg := AutomountConfig{
+		Share:      Share{Host: "nas", Path: "//nas/s"},
+		MountPoint: "/mnt/smb/nas/s",
+	}
+	tests := []struct {
+		name, failOn string
+		reachable    map[string]string
+		wantErr      string
+	}{
+		{name: "mounts"},
+		{name: "start fails", failOn: "start", wantErr: "start failed"},
+		{name: "offline", failOn: "ls", wantErr: "nas is not reachable"},
+		{
+			name:      "mount rejected",
+			failOn:    "ls",
+			reachable: map[string]string{"nas": "10.0.1.97"},
+			wantErr:   "mount failed",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer fakeDial(tt.reachable)()
+			f := &fakeSys{
+				respond: func(name string, args []string, _ string) (string, error) {
+					if name == "systemd-escape" {
+						return "mnt-smb-nas-s", nil
+					}
+					for _, a := range args {
+						if a == tt.failOn {
+							return "boom", fmt.Errorf("exit status 1")
+						}
+					}
+					return "", nil
+				},
+			}
+			defer f.install()()
+
+			err := TriggerAutomount(cfg)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("err: %v", err)
+				}
+				if !f.contains("ls /mnt/smb/nas/s") {
+					t.Errorf("mount not triggered: %v", f.lines())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
